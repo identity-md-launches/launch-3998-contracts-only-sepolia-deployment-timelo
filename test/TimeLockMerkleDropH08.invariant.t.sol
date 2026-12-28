@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {Test} from "forge-std/Test.sol";
 import {TimeLockMerkleDropH08 as Drop} from "../src/TimeLockMerkleDropH08.sol";
+import {SeatedDrop} from "./SeatedDrop.sol";
 
 uint256 constant OPEN = 1798678800;
 uint256 constant END = OPEN + 1 days;
-bytes32 constant ROOT = 0xe1796a0d78a1800f14c2650328d2be5360a8870568778713b231db3f0b2aab44;
 address constant OWNER = 0x293a101C65A367263141E0F354f1c6fCD190CEf3;
 
 // A small domain forces collisions, including same-bit positions in different words.
@@ -14,10 +13,11 @@ function claimIndices() pure returns (uint256[8] memory) {
     return [uint256(0), 1, 254, 255, 256, 257, 511, type(uint256).max];
 }
 
-contract DropHandler is Test {
+contract DropHandler is SeatedDrop {
     struct FirstClaim {
         address claimant;
         uint256 timestamp;
+        bytes32 leaf;
     }
 
     Drop private immutable drop;
@@ -56,11 +56,14 @@ contract DropHandler is Test {
         deposited += amount;
     }
 
-    function claim(bool second, uint256 indexSeed, bool valid) external {
+    function claim(bool second, uint256 indexSeed, uint256 seatSeed, uint256 kindSeed) external {
         address caller = actors[second ? 1 : 0];
         uint256[8] memory indices = claimIndices();
         uint256 index = indices[bound(indexSeed, 0, indices.length - 1)];
-        bytes32 leaf = valid ? ROOT : bytes32(0);
+        // Half of the claims carry a genuine proof, the others one of four invalid ones.
+        uint256 kind = bound(kindSeed, 0, 7);
+        bool valid = kind > 3;
+        (bytes32 leaf, bytes32[] memory proof) = _claimInput(bound(seatSeed, 0, SEATS - 1), kind);
 
         bytes4 expectedError;
         if (block.timestamp < OPEN) expectedError = Drop.NotYetUnlocked.selector;
@@ -68,8 +71,25 @@ contract DropHandler is Test {
         else if (firstClaims[index].claimant != address(0)) expectedError = Drop.AlreadyClaimed.selector;
         else if (!valid) expectedError = Drop.InvalidProof.selector;
 
-        _checkCall(caller, abi.encodeCall(drop.claim, (index, leaf, new bytes32[](0))), expectedError);
-        if (expectedError == 0) firstClaims[index] = FirstClaim(caller, block.timestamp);
+        _checkCall(caller, abi.encodeCall(drop.claim, (index, leaf, proof)), expectedError);
+        if (expectedError == 0) firstClaims[index] = FirstClaim(caller, block.timestamp, leaf);
+    }
+
+    function _claimInput(uint256 seat, uint256 kind) private pure returns (bytes32 leaf, bytes32[] memory proof) {
+        // The public root, which the raw verifier accepts without siblings.
+        if (kind == 0) return (_treeRoot(), new bytes32[](0));
+        leaf = _leaf(seat);
+        bytes32[] memory full = _proof(seat);
+        if (kind == 1) {
+            full[seat % 3] = ~full[seat % 3];
+            return (leaf, full);
+        }
+        if (kind > 3) return (leaf, full);
+        // Truncated by one sibling, or extended by a zero one.
+        proof = new bytes32[](kind == 2 ? 2 : 4);
+        for (uint256 i; i < proof.length && i < full.length; ++i) {
+            proof[i] = full[i];
+        }
     }
 
     function sweep(bool byOwner, bool second, bool rejectPayment) external {
@@ -103,13 +123,13 @@ contract DropHandler is Test {
 
 /// forge-config: default.invariant.runs = 256
 /// forge-config: default.invariant.depth = 64
-contract TimeLockMerkleDropH08InvariantTest is Test {
+contract TimeLockMerkleDropH08InvariantTest is SeatedDrop {
     Drop private drop;
     DropHandler private handler;
 
     function setUp() public {
         vm.warp(OPEN - 1);
-        drop = new Drop();
+        drop = _deploySeated();
         handler = new DropHandler(drop);
         targetContract(address(handler));
     }
@@ -132,12 +152,12 @@ contract TimeLockMerkleDropH08InvariantTest is Test {
         uint256[8] memory indices = claimIndices();
         for (uint256 i; i < indices.length; ++i) {
             uint256 index = indices[i];
-            (address first, uint256 timestamp) = handler.firstClaims(index);
+            (address first, uint256 timestamp, bytes32 firstLeaf) = handler.firstClaims(index);
             (address claimant, bytes32 leaf, uint64 claimedAt) = drop.claimRecord(index);
             bool claimed = first != address(0);
             assertEq(drop.isClaimed(index), claimed);
             assertEq(claimant, first);
-            assertEq(leaf, claimed ? ROOT : bytes32(0));
+            assertEq(leaf, firstLeaf);
             assertEq(claimedAt, timestamp);
         }
     }
