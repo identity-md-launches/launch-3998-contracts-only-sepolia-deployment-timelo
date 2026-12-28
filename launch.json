@@ -1,0 +1,10 @@
+{
+  "kind": "evm_contracts",
+  "contracts": [
+    {
+      "contract": "TimeLockMerkleDropH08",
+      "constructorArgs": []
+    }
+  ],
+  "notes": "TimeLockMerkleDropH08 (TLMD08) records public Hour 08 claims on Sepolia from 2026-12-31T01:00:00Z inclusive to 2027-01-01T01:00:00Z exclusive. Each index can be claimed once. Proofs are independent of the caller and index. Claims transfer no assets and incur no protocol fees. The contract fixes the Merkle root, claim window and owner in code. Only the owner can sweep ETH at or after expiry."
+}
