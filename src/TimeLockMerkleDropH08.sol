@@ -6,8 +6,10 @@ import {MerkleProof} from "@openzeppelin/contracts/utils/cryptography/MerkleProo
 import {BitMaps} from "@openzeppelin/contracts/utils/structs/BitMaps.sol";
 
 /// @notice Secret Santa hour 08. Claims record participation and transfer no assets.
-/// @dev The supplied leaf is independent of the caller and index. In particular,
-///      the root itself verifies with an empty proof. This is a public registry.
+/// @dev The supplied leaf is independent of the caller and index, so a valid pair is
+///      public once it has been seen. `verifyLeaf` is the raw OpenZeppelin check, for
+///      which the root verifies with no siblings; `claim` refuses an empty proof, so
+///      the public root alone is not a ticket.
 contract TimeLockMerkleDropH08 is ReentrancyGuard {
     using BitMaps for BitMaps.BitMap;
 
@@ -76,11 +78,13 @@ contract TimeLockMerkleDropH08 is ReentrancyGuard {
     }
 
     /// @notice The first successful caller for an index permanently occupies it.
+    /// @dev A claim needs at least one sibling: with none, the only value that verifies
+    ///      is MERKLE_ROOT itself, which everyone can read from this contract.
     function claim(uint256 index, bytes32 leaf, bytes32[] calldata proof) external {
         if (block.timestamp < UNLOCK_AT) revert NotYetUnlocked();
         if (block.timestamp >= EXPIRES_AT) revert DropExpired();
         if (_claimed.get(index)) revert AlreadyClaimed();
-        if (!verifyLeaf(leaf, proof)) revert InvalidProof();
+        if (proof.length == 0 || !verifyLeaf(leaf, proof)) revert InvalidProof();
 
         // The expiry check bounds the timestamp well below the uint64 maximum.
         uint64 claimedAt = uint64(block.timestamp);
